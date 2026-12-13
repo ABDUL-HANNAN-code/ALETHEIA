@@ -1,0 +1,25 @@
+# Build output
+build/
+out/
+*.o
+*.deb
+*.iso
+
+# Runtime state
+cases/
+runtime/
+*.raw
+*.raw.partial
+*.log
+progress.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Editor / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
