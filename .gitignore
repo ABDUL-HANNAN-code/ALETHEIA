@@ -4,6 +4,7 @@ out/
 *.o
 *.deb
 *.iso
+handoffs/*.zip
 
 # Runtime state
 cases/
