@@ -253,6 +253,8 @@ int main(int argc, char **argv)
         emit(progress_fd, "RESULT|FAIL||||%s\n", strerror(errno));
         return 1;
     }
+    /* Defense in depth: the worker may be started directly, and the source
+     * path could change between the CLI checks and this process starting. */
     struct stat src_st, dst_st;
     if (fstat(a.src_fd, &src_st) != 0) {
         emit(progress_fd, "RESULT|FAIL||||%s\n", strerror(errno));

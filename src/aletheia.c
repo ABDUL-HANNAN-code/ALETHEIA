@@ -365,6 +365,8 @@ static int cmd_acquire(int argc, char **argv)
     Db db;
     resolve_case(dir, &ctx, &db);
 
+    /* Resolve the source first so symlinks and relative paths cannot bypass
+     * the /dev/... protection check and the recorded identity is canonical. */
     SourceInfo srcinfo;
     char src_err[160];
     if (inspect_source(source, &srcinfo, src_err, sizeof(src_err)) != 0) {
@@ -392,6 +394,8 @@ static int cmd_acquire(int argc, char **argv)
         db_close(&db);
         die("evidence ID already exists: %s", id);
     }
+    /* Check same-file aliases before the generic destination-exists test so
+     * symlink and hard-link collisions get a specific error and no copy starts. */
     if (source_is_destination(&srcinfo, dest)) {
         db_close(&db);
         die("refusing: source resolves to the destination: %s", dest);
