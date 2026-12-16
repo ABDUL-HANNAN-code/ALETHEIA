@@ -49,6 +49,28 @@ chain:     valid | broken | error
 A partial acquisition renames the image to `<id>.raw.partial`; it is never
 reported as complete.
 
+## Acquisition source identity
+
+Before `aletheia acquire` starts `acq_worker`, it resolves the source with
+`realpath()` and records the canonical path, size in bytes, and type
+(`regular-file` or `block-device`) in the `EVIDENCE_ACQUIRED` custody detail
+and in `evidence.source`. The custody detail includes:
+
+```text
+source=<canonical-path>;source_size=<bytes>;source_type=<regular-file|block-device>
+```
+
+Only regular files and block devices are accepted. For block devices, the
+fail-closed protection check reads `/sys/block/<disk>/aletheia_protected`
+using the canonical `/dev/...` path. A block device outside `/dev/...` is
+reported as `unsupported` and refused unless `--allow-unprotected` is given
+for tests.
+
+Before copying, the CLI rejects a source that resolves to the destination
+(same path, symlink, hard link, or symlinked parent directory). `acq_worker`
+repeats the identity check on the opened source descriptor and refuses an
+existing destination as a second line of defence.
+
 ## Trust boundary
 
 The dashboard and CLI run as the examiner. Kernel enforcement is not yet
