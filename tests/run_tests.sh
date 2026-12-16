@@ -21,6 +21,19 @@ CASE="$TMP/CASE-2026-001"
 "$BIN/aletheia" init "$CASE" --case-id CASE-2026-001 --examiner "Test Examiner" >/dev/null
 [ -f "$CASE/case.db" ] || fail "case.db not created"
 pass "case initialized"
+if "$BIN/aletheia" init "$CASE" --case-id DIFFERENT --examiner "Other" >"$TMP/reinit.out" 2>&1; then
+  fail "case directory accepted a different case ID"
+fi
+grep -q 'already belongs to CASE-2026-001' "$TMP/reinit.out" ||
+  fail "conflicting case ID did not give a clear error"
+CASE_COUNT="$(python3 - "$CASE/case.db" <<'PY'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    print(db.execute("SELECT COUNT(*) FROM cases").fetchone()[0])
+PY
+)"
+[ "$CASE_COUNT" -eq 1 ] || fail "conflicting init added a second case"
+pass "conflicting case ID rejected"
 
 echo "== acquisition =="
 head -c 4194304 /dev/urandom > "$TMP/source.raw"

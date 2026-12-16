@@ -218,7 +218,8 @@ static int cmd_init(int argc, char **argv)
         else if (!dir)
             dir = argv[i];
     }
-    if (!dir || !case_id || !examiner || !safe_token(case_id))
+    if (!dir || !case_id || !examiner || !safe_token(case_id) ||
+        strlen(case_id) >= sizeof(((Ctx *)0)->case_id))
         die("usage: aletheia init <case-dir> --case-id ID --examiner NAME");
 
     if (mkdir_p(dir, 0750) != 0)
@@ -240,6 +241,10 @@ static int cmd_init(int argc, char **argv)
     Db db;
     if (db_open(&db, dbpath) != 0 || db_init_schema(&db) != 0)
         die("cannot initialize case database");
+    char *existing_id = db_scalar(&db, "SELECT case_id FROM cases LIMIT 1;");
+    if (existing_id && strcmp(existing_id, case_id) != 0)
+        die("case directory already belongs to %s", existing_id);
+    free(existing_id);
     if (db_case_init(&db, case_id, examiner, resolved) != 0)
         die("cannot write case record");
     db_close(&db);
