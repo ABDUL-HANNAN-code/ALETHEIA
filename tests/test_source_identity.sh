@@ -130,3 +130,71 @@ PY
 CHAIN="$("$BIN/chain_check" --db "$CASE/case.db" --case CASE-SOURCE-ID)"
 [[ "$CHAIN" == CHAIN\|valid\|* ]] || fail "custody chain invalid: $CHAIN"
 pass "rejected attempts left no evidence rows and chain is valid"
+
+echo "== source identity edge cases =="
+
+CASE_REL="$TMP/CASE-REL"
+"$BIN/aletheia" init "$CASE_REL" --case-id CASE-REL --examiner "Test Examiner" >/dev/null
+
+# Relative path through a symlinked directory must still record the
+# canonical absolute path.
+(
+    cd "$TMP/links"
+    "$BIN/aletheia" acquire "$CASE_REL" "./source-link.bin" --id EV-REL \
+        --algo A >/dev/null
+)
+python3 - "$CASE_REL/case.db" "$CANON" "$SRC_SIZE" <<'PY'
+import sqlite3, sys
+db, canon, size = sys.argv[1], sys.argv[2], sys.argv[3]
+con = sqlite3.connect(db)
+row = con.execute(
+    "SELECT detail FROM custody WHERE event='EVIDENCE_ACQUIRED' AND subject=?",
+    ("EV-REL",),
+).fetchone()
+assert row is not None, "no custody event for relative source"
+detail = row[0]
+for expected in (f"source={canon}", f"source_size={size}",
+                 "source_type=regular-file"):
+    assert expected in detail, f"missing {expected!r} in {detail!r}"
+con.close()
+PY
+pass "relative symlink source resolves to canonical path"
+
+# Directories and FIFOs are not valid evidence sources.
+mkdir "$TMP/not-a-file"
+if "$BIN/aletheia" acquire "$CASE_REL" "$TMP/not-a-file" --id EV-DIR \
+    --algo A >"$TMP/dir.out" 2>&1; then
+    fail "directory source was accepted"
+fi
+grep -Fq "unsupported source type" "$TMP/dir.out" ||
+    fail "directory rejection message unclear: $(cat "$TMP/dir.out")"
+
+mkfifo "$TMP/source.fifo"
+if "$BIN/aletheia" acquire "$CASE_REL" "$TMP/source.fifo" --id EV-FIFO \
+    --algo A >"$TMP/fifo.out" 2>&1; then
+    fail "FIFO source was accepted"
+fi
+grep -Fq "unsupported source type" "$TMP/fifo.out" ||
+    fail "FIFO rejection message unclear: $(cat "$TMP/fifo.out")"
+pass "unsupported source types rejected"
+
+# A symlinked evidence directory must not let the destination resolve back
+# to the source file.
+CASE_PARENT="$TMP/CASE-PARENT"
+"$BIN/aletheia" init "$CASE_PARENT" --case-id CASE-PARENT \
+    --examiner "Test Examiner" >/dev/null
+ALIAS_DIR="$TMP/alias-evidence"
+mkdir "$ALIAS_DIR"
+SRC_PARENT="$ALIAS_DIR/EV-PARENT.raw"
+cp "$SRC_REAL" "$SRC_PARENT"
+rmdir "$CASE_PARENT/evidence"
+ln -s "$ALIAS_DIR" "$CASE_PARENT/evidence"
+if "$BIN/aletheia" acquire "$CASE_PARENT" "$SRC_PARENT" --id EV-PARENT \
+    --algo A >"$TMP/parent.out" 2>&1; then
+    fail "symlinked evidence directory resolving to source was accepted"
+fi
+grep -Fq "source resolves to the destination" "$TMP/parent.out" ||
+    fail "symlinked parent rejection message unclear: $(cat "$TMP/parent.out")"
+cmp -s "$SRC_PARENT" "$TMP/source.original" ||
+    fail "source changed after symlinked parent test"
+pass "symlinked evidence directory resolving to source rejected"
