@@ -21,8 +21,13 @@ You do not need to understand Git before starting. First:
 
 The acquisition, case database, verification and dashboard are connected.
 Both packages contain the same shared starter repository so each member can
-run the project. The member-specific file is `PROMPT.md`; it tells you which
-files you own and suggests one small, genuine contribution.
+run the project. The member-specific file is `PROMPT.md`; it explains the
+member's first small, genuine contribution.
+
+**Updated task split:** Abdul Sami takes the easier CSV timeline export;
+Muhammad Ahmed takes acquisition source identity. This differs from the
+original course specification, so confirm any formal role change with
+your instructor before submitting it.
 
 ## Important
 

@@ -143,12 +143,14 @@ link and exits 0 (valid), 1 (broken) or 2 (error).
 
 | Member | Registration | Planned module |
 | :--- | :--- | :--- |
-| Abdul Sami Umer | 242757 | Evidence acquisition |
+| Abdul Sami Umer | 242757 | Reporting/dashboard — CSV timeline first |
 | Abdul Hannan Muzaffar | 242709 | Chain of custody and case service |
-| Muhammad Ahmed | 242727 | Verification, reports, dashboard |
+| Muhammad Ahmed | 242727 | Acquisition — source identity first |
 
 These are planned responsibilities, not assertions about commit authorship.
 Each member should contribute with their own GitHub identity.
+This revised split differs from the original course specification. Confirm
+formal role changes with your instructor before submission.
 
 ---
 

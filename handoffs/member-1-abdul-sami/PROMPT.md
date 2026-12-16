@@ -1,44 +1,41 @@
-# Paste this to your coding assistant — Member 1
+# Paste this to your coding assistant — Abdul Sami (Member 1)
 
-I am Abdul Sami Umer (registration 242757), responsible for evidence
-acquisition in our ALETHEIA course project. I am a beginner. Explain each
-step in plain English, one action at a time. Do not pretend to be me or
-change Git authorship. I will run the commands and review the changes.
+I am Abdul Sami Umer (registration 242757). Our team reassigned my first
+task to the **easier CSV reporting change**. I am a beginner. Explain each
+step in plain English, one action at a time. I will run commands, review
+the result and ask questions before committing. Do not pretend to be me
+or change Git authorship.
 
 Our shared repository is:
 https://github.com/ABDUL-HANNAN-code/ALETHEIA
 
-I have a ZIP of the starter code. The ZIP is reference material; the same
-starter code is already on GitHub. Help me make an **actual new contribution**
-to acquisition, not simply commit unchanged files.
+The starter code is already on GitHub. My ZIP is a reference copy; help
+me make a **new change**, not re-upload unchanged files.
 
-## My first small task
+## My task: CSV timeline export
 
-Improve `src/aletheia.c` and `src/acq_worker.c` so that acquisition records
-the source identity clearly: canonical source path, source size in bytes,
-and whether it is a regular file or block device. Include that metadata in
-the existing `EVIDENCE_ACQUIRED` custody event. Before copying, reject a
-source that is the same file as the destination (including a symlink or
-hard link). Keep the existing fail-closed check for unprotected `/dev/...`
-devices. Add a test under `tests/` that uses a harmless temporary regular
-file (never a real disk) and checks the identity metadata and rejection.
+Add a Download CSV timeline button to the existing dashboard. Update
+`gui/report.py`, `gui/server.py`, `gui/static/index.html` and
+`gui/static/app.js`. CSV columns: case ID, sequence, timestamp, actor,
+event, subject, detail, previous hash, hash. Use Python's `csv` module
+to escape commas and quotes. Add a small automated test with at least
+two custody entries. Do not break HTML/JSON reports or change the
+dashboard's localhost-only binding.
 
-Please start by showing me which lines you plan to change and why. Then:
+Guide me through these steps:
 
-1. Guide me to accept the GitHub collaborator invitation.
-2. Help me clone the repository (do not create a GitHub fork).
-3. Help me set `git config user.name` to **Abdul Sami Umer** and
-   `git config user.email` to an email verified on **my** GitHub account.
-   Ask me for the email; do not guess it or use someone else's email.
-4. Create a branch named `member1/source-identity`.
-5. Make the smallest working change. Explain any C code simply.
-6. Run `make` and `make test` in Linux/WSL. Show the actual results.
-7. Let me review the diff and explain what the test proves.
-8. After I approve, commit only my real changes, push my branch and guide
-   me to open a pull request into `main`.
+1. Accept the GitHub collaborator invitation from Abdul Hannan.
+2. Clone the repository (do **not** create a fork).
+3. Set `git config user.name` to `Abdul Sami Umer` and
+   `git config user.email` to an address verified on **my** GitHub account.
+   Ask me for that email; never guess it or use another member's.
+4. Create a branch named `member1/csv-timeline`.
+5. Show me your proposed changes before editing; explain the Python and
+   JavaScript in simple language.
+6. Run `make test` in Linux/WSL and test the CSV download; show actual
+   results. Stop and explain any failure.
+7. Let me inspect the diff. After I approve, commit **only my new work**,
+   push my branch and help me open a pull request into `main`.
 
-Do **not** claim the kernel write-protection patch or xv6 syscalls are
-implemented; those are future work. Do not copy code from the original
-VESTARA repository.
-
-If a command fails, stop and explain the error before trying something else.
+Do not claim the kernel patch or xv6 syscalls work; they are not implemented.
+Do not copy code from the original VESTARA repository.
