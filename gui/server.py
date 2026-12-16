@@ -299,16 +299,16 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="ALETHEIA local dashboard")
     ap.add_argument("--cases-root", default=CASES_ROOT)
     ap.add_argument("--port", type=int, default=8484)
-    ap.add_argument("--bind", default="127.0.0.1")
     args = ap.parse_args()
 
     CASES_ROOT = os.path.abspath(os.path.expanduser(args.cases_root))
     os.makedirs(CASES_ROOT, exist_ok=True)
     Handler.cases_root = CASES_ROOT
 
-    httpd = ThreadingHTTPServer((args.bind, args.port), Handler)
+    # The dashboard has no authentication; do not expose it on the network.
+    httpd = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     httpd.daemon_threads = True
-    print(f"ALETHEIA workstation on http://{args.bind}:{args.port}  (cases: {CASES_ROOT})")
+    print(f"ALETHEIA workstation on http://127.0.0.1:{args.port}  (cases: {CASES_ROOT})")
     print(f"binary: {find_binary()}")
     try:
         httpd.serve_forever()
