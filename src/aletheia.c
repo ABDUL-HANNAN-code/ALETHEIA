@@ -24,6 +24,14 @@ typedef struct {
     char case_id[64];
 } Ctx;
 
+typedef struct {
+    char path[PATH_MAX];   /* canonical path from realpath() */
+    uint64_t size;         /* bytes: file size or block-device size */
+    const char *type;      /* "regular-file" or "block-device" */
+    dev_t dev;
+    ino_t ino;
+} SourceInfo;
+
 static volatile sig_atomic_t g_child = 0;
 
 static void forward_signal(int sig)
@@ -142,8 +150,8 @@ static void custody_event(Ctx *ctx, const char *actor, const char *event,
 
     int fd = open(fifo, O_WRONLY | O_NONBLOCK);
     if (fd >= 0) {
-        char line[2048];
-        char det[1024];
+        char line[PATH_MAX + 768];
+        char det[PATH_MAX + 512];
         snprintf(det, sizeof(det), "%s", detail ? detail : "");
         sanitize(det);
         int n = snprintf(line, sizeof(line), "EVENT|%s|%s|%s|%s\n",
@@ -157,7 +165,7 @@ static void custody_event(Ctx *ctx, const char *actor, const char *event,
 
     Db db;
     if (db_open(&db, ctx->db) == 0) {
-        char det[1024];
+        char det[PATH_MAX + 512];
         snprintf(det, sizeof(det), "%s", detail ? detail : "");
         db_append_event(&db, ctx->case_id, actor, event, subject, det, NULL);
         db_close(&db);
@@ -183,10 +191,15 @@ static void write_progress(Ctx *ctx, const char *id, const char *status,
     rename(tmp, path);
 }
 
-static const char *protection_state(const char *source, char *buf, size_t cap)
+static const char *protection_state(const char *source, int is_block,
+                                    char *buf, size_t cap)
 {
-    if (strncmp(source, "/dev/", 5) != 0) {
+    if (!is_block) {
         snprintf(buf, cap, "regular-file");
+        return buf;
+    }
+    if (strncmp(source, "/dev/", 5) != 0) {
+        snprintf(buf, cap, "unsupported");
         return buf;
     }
     const char *base = strrchr(source, '/');
@@ -205,6 +218,76 @@ static const char *protection_state(const char *source, char *buf, size_t cap)
     state[strcspn(state, "\n")] = '\0';
     snprintf(buf, cap, "%s", strcmp(state, "1") == 0 ? "protected" : "unprotected");
     return buf;
+}
+
+static int inspect_source(const char *source, SourceInfo *info,
+                          char *err, size_t errcap)
+{
+    char resolved[PATH_MAX];
+    struct stat st;
+
+    if (!realpath(source, resolved)) {
+        snprintf(err, errcap, "cannot resolve source: %s", strerror(errno));
+        return -1;
+    }
+    if (stat(resolved, &st) != 0) {
+        snprintf(err, errcap, "cannot stat source: %s", strerror(errno));
+        return -1;
+    }
+    snprintf(info->path, sizeof(info->path), "%s", resolved);
+    info->dev = st.st_dev;
+    info->ino = st.st_ino;
+
+    if (S_ISREG(st.st_mode)) {
+        info->type = "regular-file";
+        info->size = (uint64_t)st.st_size;
+    } else if (S_ISBLK(st.st_mode)) {
+        info->type = "block-device";
+        if (file_size(resolved, &info->size) != 0) {
+            snprintf(err, errcap, "cannot determine block device size: %s",
+                     strerror(errno));
+            return -1;
+        }
+    } else {
+        snprintf(err, errcap,
+                 "unsupported source type (not a regular file or block device)");
+        return -1;
+    }
+    return 0;
+}
+
+/* Return 1 when dest is the same file as src or resolves to the same
+ * canonical path, including when dest does not exist yet. */
+static int source_is_destination(const SourceInfo *src, const char *dest)
+{
+    struct stat st;
+    char resolved[PATH_MAX];
+
+    if (stat(dest, &st) == 0) {
+        if (st.st_dev == src->dev && st.st_ino == src->ino)
+            return 1;
+        if (realpath(dest, resolved) && strcmp(resolved, src->path) == 0)
+            return 1;
+    }
+
+    /* Dest does not exist yet: resolve its parent directory and append the
+     * final file name, so a symlinked parent directory is also caught. */
+    char parent[PATH_MAX];
+    int n = snprintf(parent, sizeof(parent), "%s", dest);
+    if (n < 0 || (size_t)n >= sizeof(parent))
+        return 0;
+    char *slash = strrchr(parent, '/');
+    if (!slash)
+        return 0;
+    *slash = '\0';
+    const char *base = slash + 1;
+    if (!realpath(parent, resolved))
+        return 0;
+    char candidate[PATH_MAX];
+    n = snprintf(candidate, sizeof(candidate), "%s/%s", resolved, base);
+    if (n < 0 || (size_t)n >= sizeof(candidate))
+        return 0;
+    return strcmp(candidate, src->path) == 0;
 }
 
 static int cmd_init(int argc, char **argv)
@@ -282,28 +365,45 @@ static int cmd_acquire(int argc, char **argv)
     Db db;
     resolve_case(dir, &ctx, &db);
 
+    SourceInfo srcinfo;
+    char src_err[160];
+    if (inspect_source(source, &srcinfo, src_err, sizeof(src_err)) != 0) {
+        db_close(&db);
+        die("cannot use source %s: %s", source, src_err);
+    }
+
+    int is_block = strcmp(srcinfo.type, "block-device") == 0;
     char pstate[64];
-    protection_state(source, pstate, sizeof(pstate));
-    if (strncmp(source, "/dev/", 5) == 0 && strcmp(pstate, "protected") != 0 && !allow_unprotected) {
+    protection_state(srcinfo.path, is_block, pstate, sizeof(pstate));
+    if (is_block && strcmp(pstate, "protected") != 0 && !allow_unprotected) {
         db_close(&db);
         die("refusing unprotected block source (%s); use --allow-unprotected only for tests", pstate);
     }
 
-    uint64_t total = 0;
-    if (file_size(source, &total) != 0) {
-        db_close(&db);
-        die("cannot stat source %s", source);
-    }
+    uint64_t total = srcinfo.size;
 
     char dest[PATH_MAX];
-    snprintf(dest, sizeof(dest), "%s/evidence/%s.raw", ctx.dir, id);
+    int dn = snprintf(dest, sizeof(dest), "%s/evidence/%s.raw", ctx.dir, id);
+    if (dn < 0 || (size_t)dn >= sizeof(dest)) {
+        db_close(&db);
+        die("destination path too long");
+    }
     if (db_evidence_get(&db, ctx.case_id, id, &(Evidence){0}) == 0) {
         db_close(&db);
         die("evidence ID already exists: %s", id);
     }
-    if (access(dest, F_OK) == 0) {
+    if (source_is_destination(&srcinfo, dest)) {
+        db_close(&db);
+        die("refusing: source resolves to the destination: %s", dest);
+    }
+    struct stat dst_st;
+    if (lstat(dest, &dst_st) == 0) {
         db_close(&db);
         die("destination already exists: %s", dest);
+    }
+    if (errno != ENOENT) {
+        db_close(&db);
+        die("cannot check destination %s: %s", dest, strerror(errno));
     }
 
     char *worker = sibling("acq_worker");
@@ -393,7 +493,7 @@ static int cmd_acquire(int argc, char **argv)
     memset(&ev, 0, sizeof(ev));
     snprintf(ev.id, sizeof(ev.id), "%s", id);
     snprintf(ev.label, sizeof(ev.label), "%s", label);
-    snprintf(ev.source, sizeof(ev.source), "%s", source);
+    snprintf(ev.source, sizeof(ev.source), "%s", srcinfo.path);
     snprintf(ev.dest, sizeof(ev.dest), "%s", dest);
     ev.size = copied;
     snprintf(ev.sha256, sizeof(ev.sha256), "%s", sha);
@@ -404,9 +504,11 @@ static int cmd_acquire(int argc, char **argv)
              (strcmp(result, "PARTIAL") == 0 ? "partial" : "failed"));
     db_evidence_add(&db, ctx.case_id, &ev);
 
-    char detail[1024];
-    snprintf(detail, sizeof(detail), "sha256=%s;bytes=%llu;algo=%s;source=%s;protection=%s",
-             sha, (unsigned long long)copied, algo, source, pstate);
+    char detail[PATH_MAX + 512];
+    snprintf(detail, sizeof(detail),
+             "sha256=%s;bytes=%llu;algo=%s;source=%s;source_size=%llu;source_type=%s;protection=%s",
+             sha, (unsigned long long)copied, algo, srcinfo.path,
+             (unsigned long long)srcinfo.size, srcinfo.type, pstate);
     custody_event(&ctx, "aletheia", ok ? "EVIDENCE_ACQUIRED" :
                   (strcmp(result, "PARTIAL") == 0 ? "ACQUISITION_PARTIAL" : "ACQUISITION_FAILED"),
                   id, detail);

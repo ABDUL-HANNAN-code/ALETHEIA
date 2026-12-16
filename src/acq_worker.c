@@ -253,6 +253,28 @@ int main(int argc, char **argv)
         emit(progress_fd, "RESULT|FAIL||||%s\n", strerror(errno));
         return 1;
     }
+    struct stat src_st, dst_st;
+    if (fstat(a.src_fd, &src_st) != 0) {
+        emit(progress_fd, "RESULT|FAIL||||%s\n", strerror(errno));
+        close(a.src_fd);
+        return 1;
+    }
+    if (!S_ISREG(src_st.st_mode) && !S_ISBLK(src_st.st_mode)) {
+        emit(progress_fd, "RESULT|FAIL||||unsupported source type\n");
+        close(a.src_fd);
+        return 1;
+    }
+    if (stat(dst, &dst_st) == 0 &&
+        dst_st.st_dev == src_st.st_dev && dst_st.st_ino == src_st.st_ino) {
+        emit(progress_fd, "RESULT|FAIL||||source resolves to destination\n");
+        close(a.src_fd);
+        return 1;
+    }
+    if (lstat(dst, &dst_st) == 0) {
+        emit(progress_fd, "RESULT|FAIL||||destination already exists\n");
+        close(a.src_fd);
+        return 1;
+    }
     a.dst_fd = open(dst, O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (a.dst_fd < 0) {
         emit(progress_fd, "RESULT|FAIL||||%s\n", strerror(errno));

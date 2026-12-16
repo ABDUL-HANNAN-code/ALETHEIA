@@ -48,6 +48,7 @@ test-unit: $(BIN)/hash_test
 test: all test-unit
 	python3 -m unittest discover -s tests -p 'test_*.py'
 	bash tests/run_tests.sh
+	bash tests/test_source_identity.sh
 
 clean:
 	rm -rf $(BIN)
