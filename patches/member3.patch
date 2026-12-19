@@ -1,0 +1,207 @@
+diff --git a/xv6/Makefile b/xv6/Makefile
+index 09d790c..c95416d 100644
+--- a/xv6/Makefile
++++ b/xv6/Makefile
+@@ -26,6 +26,7 @@ OBJS = \
+ 	trap.o\
+ 	uart.o\
+ 	vectors.o\
++	diskreads.o\
+ 	vm.o\
+ 
+ # Cross-compiling (e.g., on Mac OS X)
+@@ -76,7 +77,7 @@ AS = $(TOOLPREFIX)gas
+ LD = $(TOOLPREFIX)ld
+ OBJCOPY = $(TOOLPREFIX)objcopy
+ OBJDUMP = $(TOOLPREFIX)objdump
+-CFLAGS = -fno-pic -static -fno-builtin -fno-strict-aliasing -O2 -Wall -MD -ggdb -m32 -Werror -fno-omit-frame-pointer
++CFLAGS = -fno-pic -static -fno-builtin -fno-strict-aliasing -O2 -Wall -MD -ggdb -m32 -Werror -Wno-error=array-bounds -Wno-error=stringop-overflow -Wno-error=array-compare -Wno-error=infinite-recursion -Wno-error=format-overflow -Wno-error=implicit-function-declaration -Wno-error=int-conversion -Wno-error=dangling-pointer -Wno-error=use-after-free -fno-omit-frame-pointer
+ CFLAGS += $(shell $(CC) -fno-stack-protector -E -x c /dev/null >/dev/null 2>&1 && echo -fno-stack-protector)
+ ASFLAGS = -m32 -gdwarf-2 -Wa,-divide
+ # FreeBSD ld wants ``elf_i386_fbsd''
+@@ -181,6 +182,7 @@ UPROGS=\
+ 	_usertests\
+ 	_wc\
+ 	_zombie\
++	_acqstat\
+ 
+ fs.img: mkfs README $(UPROGS)
+ 	./mkfs fs.img README $(UPROGS)
+diff --git a/xv6/acqstat.c b/xv6/acqstat.c
+new file mode 100644
+index 0000000..c7563bc
+--- /dev/null
++++ b/xv6/acqstat.c
+@@ -0,0 +1,51 @@
++// VESTARA OS xv6 test: acqstat
++// The diskreads() syscall reports cumulative buffer-cache miss reads.
++// Create a file larger than the buffer cache (64 blocks > NBUF=30), then
++// read it back: the counter must increase by the number of miss reads.
++#include "types.h"
++#include "stat.h"
++#include "user.h"
++#include "fcntl.h"
++
++static void
++fail(char *why)
++{
++  printf(1, "acqstat: FAIL: %s\n", why);
++  exit();
++}
++
++int
++main(void)
++{
++  static char buf[512];
++  int fd, i, before, after;
++
++  unlink("acqtest");
++  fd = open("acqtest", O_CREATE | O_RDWR);
++  if(fd < 0)
++    fail("cannot create acqtest");
++  for(i = 0; i < 64; i++){
++    memset(buf, 'A' + (i % 26), sizeof(buf));
++    if(write(fd, buf, sizeof(buf)) != sizeof(buf))
++      fail("write failed");
++  }
++  close(fd);
++
++  fd = open("acqtest", O_RDONLY);
++  if(fd < 0)
++    fail("cannot reopen acqtest");
++  before = diskreads();
++  for(i = 0; i < 64; i++){
++    if(read(fd, buf, sizeof(buf)) != sizeof(buf))
++      fail("read failed");
++  }
++  after = diskreads();
++  close(fd);
++  unlink("acqtest");
++
++  printf(1, "acqstat: before=%d after=%d delta=%d\n", before, after, after - before);
++  if(after <= before)
++    fail("diskreads() did not count cache-miss reads");
++  printf(1, "acqstat: PASS\n");
++  exit();
++}
+diff --git a/xv6/bio.c b/xv6/bio.c
+index a45ff3e..36005df 100644
+--- a/xv6/bio.c
++++ b/xv6/bio.c
+@@ -26,6 +26,8 @@
+ #include "fs.h"
+ #include "buf.h"
+ 
++static uint diskreader_count;
++
+ struct {
+   struct spinlock lock;
+   struct buf buf[NBUF];
+@@ -100,6 +102,9 @@ bread(uint dev, uint blockno)
+ 
+   b = bget(dev, blockno);
+   if((b->flags & B_VALID) == 0) {
++    acquire(&bcache.lock);
++    diskreader_count++;
++    release(&bcache.lock);
+     iderw(b);
+   }
+   return b;
+@@ -142,3 +147,14 @@ brelse(struct buf *b)
+ //PAGEBREAK!
+ // Blank page.
+ 
++// VESTARA OS: total number of buffer-cache miss reads (bread -> iderw).
++uint
++diskreads_total(void)
++{
++  uint n;
++
++  acquire(&bcache.lock);
++  n = diskreader_count;
++  release(&bcache.lock);
++  return n;
++}
+diff --git a/xv6/defs.h b/xv6/defs.h
+index 82fb982..a527375 100644
+--- a/xv6/defs.h
++++ b/xv6/defs.h
+@@ -53,6 +53,9 @@ int             readi(struct inode*, char*, uint, uint);
+ void            stati(struct inode*, struct stat*);
+ int             writei(struct inode*, char*, uint, uint);
+ 
++// vestara.c (VESTARA OS xv6 syscalls)
++uint            diskreads_total(void);
++
+ // ide.c
+ void            ideinit(void);
+ void            ideintr(void);
+diff --git a/xv6/diskreads.c b/xv6/diskreads.c
+new file mode 100644
+index 0000000..9a8fbd6
+--- /dev/null
++++ b/xv6/diskreads.c
+@@ -0,0 +1,13 @@
++// VESTARA OS xv6 syscall (Member 3): diskreads()
++//
++// Returns the cumulative number of buffer-cache miss disk reads counted in
++// bio.c (bread() under bcache.lock).
++#include "types.h"
++#include "defs.h"
++#include "param.h"
++
++int
++sys_diskreads(void)
++{
++  return (int)diskreads_total();
++}
+diff --git a/xv6/syscall.c b/xv6/syscall.c
+index ee85261..08ef0cd 100644
+--- a/xv6/syscall.c
++++ b/xv6/syscall.c
+@@ -103,6 +103,7 @@ extern int sys_unlink(void);
+ extern int sys_wait(void);
+ extern int sys_write(void);
+ extern int sys_uptime(void);
++extern int sys_diskreads(void);
+ 
+ static int (*syscalls[])(void) = {
+ [SYS_fork]    sys_fork,
+@@ -126,6 +127,7 @@ static int (*syscalls[])(void) = {
+ [SYS_link]    sys_link,
+ [SYS_mkdir]   sys_mkdir,
+ [SYS_close]   sys_close,
++[SYS_diskreads] sys_diskreads,
+ };
+ 
+ void
+diff --git a/xv6/syscall.h b/xv6/syscall.h
+index bc5f356..455fbda 100644
+--- a/xv6/syscall.h
++++ b/xv6/syscall.h
+@@ -20,3 +20,4 @@
+ #define SYS_link   19
+ #define SYS_mkdir  20
+ #define SYS_close  21
++#define SYS_diskreads 24
+diff --git a/xv6/user.h b/xv6/user.h
+index 4f99c52..6f88d7c 100644
+--- a/xv6/user.h
++++ b/xv6/user.h
+@@ -23,6 +23,7 @@ int getpid(void);
+ char* sbrk(int);
+ int sleep(int);
+ int uptime(void);
++int diskreads(void);
+ 
+ // ulib.c
+ int stat(const char*, struct stat*);
+diff --git a/xv6/usys.S b/xv6/usys.S
+index 8bfd8a1..fb0f8b5 100644
+--- a/xv6/usys.S
++++ b/xv6/usys.S
+@@ -29,3 +29,4 @@ SYSCALL(getpid)
+ SYSCALL(sbrk)
+ SYSCALL(sleep)
+ SYSCALL(uptime)
++SYSCALL(diskreads)

@@ -1,0 +1,732 @@
+diff --git a/xv6/Makefile b/xv6/Makefile
+index 09d790c..dc45e0a 100644
+--- a/xv6/Makefile
++++ b/xv6/Makefile
+@@ -26,6 +26,9 @@ OBJS = \
+ 	trap.o\
+ 	uart.o\
+ 	vectors.o\
++	fcrc.o\
++	protect.o\
++	diskreads.o\
+ 	vm.o\
+ 
+ # Cross-compiling (e.g., on Mac OS X)
+@@ -76,7 +79,7 @@ AS = $(TOOLPREFIX)gas
+ LD = $(TOOLPREFIX)ld
+ OBJCOPY = $(TOOLPREFIX)objcopy
+ OBJDUMP = $(TOOLPREFIX)objdump
+-CFLAGS = -fno-pic -static -fno-builtin -fno-strict-aliasing -O2 -Wall -MD -ggdb -m32 -Werror -fno-omit-frame-pointer
++CFLAGS = -fno-pic -static -fno-builtin -fno-strict-aliasing -O2 -Wall -MD -ggdb -m32 -Werror -Wno-error=array-bounds -Wno-error=stringop-overflow -Wno-error=array-compare -Wno-error=infinite-recursion -Wno-error=format-overflow -Wno-error=implicit-function-declaration -Wno-error=int-conversion -Wno-error=dangling-pointer -Wno-error=use-after-free -fno-omit-frame-pointer
+ CFLAGS += $(shell $(CC) -fno-stack-protector -E -x c /dev/null >/dev/null 2>&1 && echo -fno-stack-protector)
+ ASFLAGS = -m32 -gdwarf-2 -Wa,-divide
+ # FreeBSD ld wants ``elf_i386_fbsd''
+@@ -181,6 +184,9 @@ UPROGS=\
+ 	_usertests\
+ 	_wc\
+ 	_zombie\
++	_vcheck\
++	_ptest\
++	_acqstat\
+ 
+ fs.img: mkfs README $(UPROGS)
+ 	./mkfs fs.img README $(UPROGS)
+diff --git a/xv6/README.md b/xv6/README.md
+new file mode 100644
+index 0000000..d5733d1
+--- /dev/null
++++ b/xv6/README.md
+@@ -0,0 +1,85 @@
++# xv6 add-on: `fcrc`, `protect`, `diskreads`
++
++This directory is a copy of the public MIT x86 teaching kernel
++[`mit-pdos/xv6-public`](https://github.com/mit-pdos/xv6-public).  The first
++commit that introduced this directory (`xv6: original source`) contains the
++unmodified upstream tree; every change after that commit is the shared
++VESTARA OS add-on described below.
++
++Each syscall prototypes one part of VESTARA OS inside the teaching kernel:
++
++| Syscall | Member | Kernel change | Test program |
++|---------|--------|---------------|--------------|
++| `int fcrc(char *path, uint *crc)` | Member 1 (242757) | `fcrc.c`: walks the file with `readi()`, computes CRC32 (IEEE 802.3) in the kernel and returns it with `copyout()` | `vcheck` |
++| `int protect(char *path)` | Member 2 (242709) | `protect.c`: adds the inode number to an in-kernel protected table (spinlock protected); `sys_write`, `sys_open(O_TRUNC)` and `sys_unlink` in `sysfile.c` return `-1` for listed inodes | `ptest` |
++| `int diskreads(void)` | Member 3 (242727) | `bio.c`: increments a global counter under `bcache.lock` whenever `bread()` misses the buffer cache; `sys_diskreads` returns it | `acqstat` |
++
++Supporting edits:
++
++* `syscall.h`, `syscall.c`, `usys.S`, `user.h` – syscall numbers 22–24,
++  dispatch table entries, user stubs and user prototypes.
++* `defs.h` – `itrunc()` exported, `protectinit()`, `protect_inum()`,
++  `is_protected_inum()`, `diskreads_total()`.
++* `fs.c` – `protectinit()` called from `iinit()`; `itrunc()` made non-static.
++* `fcntl.h` – adds `O_TRUNC` (`0x400`).
++* `sysfile.c` – protected-inode checks in `sys_write`, `sys_open` (O_TRUNC)
++  and `sys_unlink`; `O_TRUNC` truncates unprotected regular files.
++* `Makefile` – builds `fcrc.o`, `protect.o`, `diskreads.o` and the user
++  programs `vcheck`, `ptest`, `acqstat`; relaxes a few GCC 13 `-Werror`
++  diagnostics that fire on the 2015 upstream sources (the upstream code is
++  otherwise untouched).
++
++## Build and boot
++
++From this directory:
++
++```sh
++make clean
++make            # builds kernel, xv6.img and fs.img with all user programs
++make qemu       # boots xv6 in QEMU (Ctrl-A X to leave QEMU)
++```
++
++If your toolchain needs a cross prefix, pass `TOOLPREFIX=` as upstream
++documents; the tests were validated on Ubuntu 24.04 with `gcc-multilib` and
++`qemu-system-x86`.
++
++At the xv6 shell prompt run the three member tests:
++
++```text
++$ vcheck README
++vcheck: README user=7AD084BA kernel=7AD084BA
++vcheck: PASS
++$ ptest
++ptest: protect enforced write=-1 O_TRUNC=rejected unlink=rejected
++ptest: PASS
++$ acqstat
++acqstat: before=193 after=257 delta=64
++acqstat: PASS
++```
++
++`vcheck` computes the same CRC32 in userspace and compares it with the kernel
++`fcrc()` result.  `ptest` creates a file, protects it, confirms `write()`,
++`open(O_TRUNC)` and `unlink()` fail while the bytes stay intact, and confirms
++an unprotected file still supports all three operations.  `acqstat` writes a
++64-block file (larger than the 30-block buffer cache), reads it once and
++checks that `diskreads()` increased.
++
++## Patches
++
++`../patches/combined.patch` is the diff from the pristine `xv6: original
++source` commit to the final tree.  `member1.patch`, `member2.patch` and
++`member3.patch` each contain one member's xv6 change; each applies to a clean
++xv6-public tree and compiles together with that member's test program
++(`vcheck`, `ptest`, `acqstat`).
++
++Apply the combined patch to a clean xv6 tree from the repository root:
++
++```sh
++git apply patches/combined.patch      # paths are a/xv6/... b/xv6/...
++```
++
++or inside a clean xv6 source directory with GNU patch:
++
++```sh
++patch -p2 < ../patches/combined.patch
++```
+diff --git a/xv6/acqstat.c b/xv6/acqstat.c
+new file mode 100644
+index 0000000..c7563bc
+--- /dev/null
++++ b/xv6/acqstat.c
+@@ -0,0 +1,51 @@
++// VESTARA OS xv6 test: acqstat
++// The diskreads() syscall reports cumulative buffer-cache miss reads.
++// Create a file larger than the buffer cache (64 blocks > NBUF=30), then
++// read it back: the counter must increase by the number of miss reads.
++#include "types.h"
++#include "stat.h"
++#include "user.h"
++#include "fcntl.h"
++
++static void
++fail(char *why)
++{
++  printf(1, "acqstat: FAIL: %s\n", why);
++  exit();
++}
++
++int
++main(void)
++{
++  static char buf[512];
++  int fd, i, before, after;
++
++  unlink("acqtest");
++  fd = open("acqtest", O_CREATE | O_RDWR);
++  if(fd < 0)
++    fail("cannot create acqtest");
++  for(i = 0; i < 64; i++){
++    memset(buf, 'A' + (i % 26), sizeof(buf));
++    if(write(fd, buf, sizeof(buf)) != sizeof(buf))
++      fail("write failed");
++  }
++  close(fd);
++
++  fd = open("acqtest", O_RDONLY);
++  if(fd < 0)
++    fail("cannot reopen acqtest");
++  before = diskreads();
++  for(i = 0; i < 64; i++){
++    if(read(fd, buf, sizeof(buf)) != sizeof(buf))
++      fail("read failed");
++  }
++  after = diskreads();
++  close(fd);
++  unlink("acqtest");
++
++  printf(1, "acqstat: before=%d after=%d delta=%d\n", before, after, after - before);
++  if(after <= before)
++    fail("diskreads() did not count cache-miss reads");
++  printf(1, "acqstat: PASS\n");
++  exit();
++}
+diff --git a/xv6/bio.c b/xv6/bio.c
+index a45ff3e..36005df 100644
+--- a/xv6/bio.c
++++ b/xv6/bio.c
+@@ -26,6 +26,8 @@
+ #include "fs.h"
+ #include "buf.h"
+ 
++static uint diskreader_count;
++
+ struct {
+   struct spinlock lock;
+   struct buf buf[NBUF];
+@@ -100,6 +102,9 @@ bread(uint dev, uint blockno)
+ 
+   b = bget(dev, blockno);
+   if((b->flags & B_VALID) == 0) {
++    acquire(&bcache.lock);
++    diskreader_count++;
++    release(&bcache.lock);
+     iderw(b);
+   }
+   return b;
+@@ -142,3 +147,14 @@ brelse(struct buf *b)
+ //PAGEBREAK!
+ // Blank page.
+ 
++// VESTARA OS: total number of buffer-cache miss reads (bread -> iderw).
++uint
++diskreads_total(void)
++{
++  uint n;
++
++  acquire(&bcache.lock);
++  n = diskreader_count;
++  release(&bcache.lock);
++  return n;
++}
+diff --git a/xv6/defs.h b/xv6/defs.h
+index 82fb982..ac50793 100644
+--- a/xv6/defs.h
++++ b/xv6/defs.h
+@@ -52,6 +52,13 @@ struct inode*   nameiparent(char*, char*);
+ int             readi(struct inode*, char*, uint, uint);
+ void            stati(struct inode*, struct stat*);
+ int             writei(struct inode*, char*, uint, uint);
++void            itrunc(struct inode*);
++
++// vestara.c (VESTARA OS xv6 syscalls)
++void            protectinit(void);
++int             protect_inum(uint);
++int             is_protected_inum(uint);
++uint            diskreads_total(void);
+ 
+ // ide.c
+ void            ideinit(void);
+diff --git a/xv6/diskreads.c b/xv6/diskreads.c
+new file mode 100644
+index 0000000..9a8fbd6
+--- /dev/null
++++ b/xv6/diskreads.c
+@@ -0,0 +1,13 @@
++// VESTARA OS xv6 syscall (Member 3): diskreads()
++//
++// Returns the cumulative number of buffer-cache miss disk reads counted in
++// bio.c (bread() under bcache.lock).
++#include "types.h"
++#include "defs.h"
++#include "param.h"
++
++int
++sys_diskreads(void)
++{
++  return (int)diskreads_total();
++}
+diff --git a/xv6/fcntl.h b/xv6/fcntl.h
+index d565483..44861b9 100644
+--- a/xv6/fcntl.h
++++ b/xv6/fcntl.h
+@@ -2,3 +2,4 @@
+ #define O_WRONLY  0x001
+ #define O_RDWR    0x002
+ #define O_CREATE  0x200
++#define O_TRUNC   0x400
+diff --git a/xv6/fcrc.c b/xv6/fcrc.c
+new file mode 100644
+index 0000000..9266b6a
+--- /dev/null
++++ b/xv6/fcrc.c
+@@ -0,0 +1,75 @@
++// VESTARA OS xv6 syscall (Member 1): fcrc(path, *crc)
++//
++// Computes the CRC32 (IEEE 802.3, reflected polynomial 0xEDB88320) of the
++// whole file inside the kernel by reading its blocks with readi(), then
++// returns the result through copyout().
++#include "types.h"
++#include "defs.h"
++#include "param.h"
++#include "stat.h"
++#include "mmu.h"
++#include "proc.h"
++#include "spinlock.h"
++#include "sleeplock.h"
++#include "fs.h"
++#include "buf.h"
++#include "file.h"
++
++// CRC32 update for one byte.
++static uint
++crc32_byte(uint crc, uchar b)
++{
++  int k;
++
++  crc ^= b;
++  for(k = 0; k < 8; k++){
++    if(crc & 1)
++      crc = (crc >> 1) ^ 0xEDB88320u;
++    else
++      crc = crc >> 1;
++  }
++  return crc;
++}
++
++// sys_fcrc(path, *crc): CRC32 of a file computed inside the kernel.
++int
++sys_fcrc(void)
++{
++  char *path;
++  uint *ucrc;
++  struct inode *ip;
++  uchar buf[512];
++  uint crc = 0xFFFFFFFFu;
++  uint off = 0, n, i;
++  int r;
++
++  if(argstr(0, &path) < 0)
++    return -1;
++  if(argint(1, (int*)&ucrc) < 0)
++    return -1;
++  if((ip = namei(path)) == 0)
++    return -1;
++  ilock(ip);
++  if(ip->type != T_FILE){
++    iunlockput(ip);
++    return -1;
++  }
++  while(off < ip->size){
++    n = ip->size - off;
++    if(n > sizeof(buf))
++      n = sizeof(buf);
++    r = readi(ip, (char*)buf, off, n);
++    if(r <= 0){
++      iunlockput(ip);
++      return -1;
++    }
++    for(i = 0; i < (uint)r; i++)
++      crc = crc32_byte(crc, buf[i]);
++    off += r;
++  }
++  iunlockput(ip);
++  crc = ~crc;
++  if(copyout(myproc()->pgdir, (uint)ucrc, &crc, sizeof(crc)) < 0)
++    return -1;
++  return 0;
++}
+diff --git a/xv6/fs.c b/xv6/fs.c
+index f77275f..8931f98 100644
+--- a/xv6/fs.c
++++ b/xv6/fs.c
+@@ -22,7 +22,7 @@
+ #include "file.h"
+ 
+ #define min(a, b) ((a) < (b) ? (a) : (b))
+-static void itrunc(struct inode*);
++void itrunc(struct inode*);
+ // there should be one superblock per disk device, but we run with
+ // only one device
+ struct superblock sb; 
+@@ -174,6 +174,7 @@ iinit(int dev)
+   int i = 0;
+   
+   initlock(&icache.lock, "icache");
++  protectinit();
+   for(i = 0; i < NINODE; i++) {
+     initsleeplock(&icache.inode[i].lock, "inode");
+   }
+@@ -404,7 +405,7 @@ bmap(struct inode *ip, uint bn)
+ // to it (no directory entries referring to it)
+ // and has no in-memory reference to it (is
+ // not an open file or current directory).
+-static void
++void
+ itrunc(struct inode *ip)
+ {
+   int i, j;
+diff --git a/xv6/protect.c b/xv6/protect.c
+new file mode 100644
+index 0000000..568d293
+--- /dev/null
++++ b/xv6/protect.c
+@@ -0,0 +1,91 @@
++// VESTARA OS xv6 syscall (Member 2): protect(path)
++//
++// Marks a regular file read-only for this boot session by adding its inode
++// number to an in-kernel table.  sys_write(), sys_open() with O_TRUNC and
++// sys_unlink() reject listed inodes with -1.
++#include "types.h"
++#include "defs.h"
++#include "param.h"
++#include "stat.h"
++#include "mmu.h"
++#include "proc.h"
++#include "spinlock.h"
++#include "sleeplock.h"
++#include "fs.h"
++#include "buf.h"
++#include "file.h"
++
++#define NPROTECTED 64
++
++static struct {
++  struct spinlock lock;
++  uint inums[NPROTECTED];
++  int n;
++} ptab;
++
++void
++protectinit(void)
++{
++  initlock(&ptab.lock, "ptab");
++  ptab.n = 0;
++}
++
++// Add an inode number to the protected table.  Returns 0 when the inode is
++// listed (newly added or already present), -1 when the table is full.
++int
++protect_inum(uint inum)
++{
++  int i, rc = 0;
++
++  acquire(&ptab.lock);
++  for(i = 0; i < ptab.n; i++){
++    if(ptab.inums[i] == inum){
++      release(&ptab.lock);
++      return 0;
++    }
++  }
++  if(ptab.n >= NPROTECTED)
++    rc = -1;
++  else
++    ptab.inums[ptab.n++] = inum;
++  release(&ptab.lock);
++  return rc;
++}
++
++int
++is_protected_inum(uint inum)
++{
++  int i, found = 0;
++
++  acquire(&ptab.lock);
++  for(i = 0; i < ptab.n; i++){
++    if(ptab.inums[i] == inum){
++      found = 1;
++      break;
++    }
++  }
++  release(&ptab.lock);
++  return found;
++}
++
++// sys_protect(path): mark a regular file as write-protected.
++int
++sys_protect(void)
++{
++  char *path;
++  struct inode *ip;
++  int rc;
++
++  if(argstr(0, &path) < 0)
++    return -1;
++  if((ip = namei(path)) == 0)
++    return -1;
++  ilock(ip);
++  if(ip->type != T_FILE){
++    iunlockput(ip);
++    return -1;
++  }
++  rc = protect_inum(ip->inum);
++  iunlockput(ip);
++  return rc;
++}
+diff --git a/xv6/ptest.c b/xv6/ptest.c
+new file mode 100644
+index 0000000..b7a16ca
+--- /dev/null
++++ b/xv6/ptest.c
+@@ -0,0 +1,85 @@
++// VESTARA OS xv6 test: ptest
++// protect(path) must cause write(), open(O_TRUNC) and unlink() to fail for
++// the listed inode while leaving the contents intact.
++#include "types.h"
++#include "stat.h"
++#include "user.h"
++#include "fcntl.h"
++
++static void
++fail(char *why)
++{
++  printf(1, "ptest: FAIL: %s\n", why);
++  exit();
++}
++
++int
++main(void)
++{
++  int fd, r, wrc;
++  char buf[16];
++
++  unlink("ptestfile");
++  unlink("otherfile");
++
++  fd = open("ptestfile", O_CREATE | O_RDWR);
++  if(fd < 0)
++    fail("cannot create ptestfile");
++  if(write(fd, "original", 8) != 8)
++    fail("cannot seed ptestfile");
++  close(fd);
++
++  if(protect("ptestfile") < 0)
++    fail("protect syscall failed");
++
++  // write() to the protected inode must be rejected
++  fd = open("ptestfile", O_WRONLY);
++  if(fd < 0)
++    fail("plain O_WRONLY open should still succeed");
++  r = write(fd, "HACKED", 6);
++  close(fd);
++  if(r != -1)
++    fail("write to protected inode succeeded");
++  wrc = r;
++
++  // open with O_TRUNC must be rejected
++  fd = open("ptestfile", O_TRUNC | O_WRONLY);
++  if(fd >= 0){
++    close(fd);
++    fail("open(O_TRUNC) on protected inode succeeded");
++  }
++
++  // unlink must be rejected
++  if(unlink("ptestfile") >= 0)
++    fail("unlink of protected inode succeeded");
++
++  // contents must be unchanged
++  memset(buf, 0, sizeof(buf));
++  fd = open("ptestfile", O_RDONLY);
++  if(fd < 0)
++    fail("protected file disappeared");
++  r = read(fd, buf, 8);
++  close(fd);
++  if(r != 8 || strcmp(buf, "original") != 0)
++    fail("protected content changed");
++
++  // unprotected files keep normal write/truncate/unlink behaviour
++  fd = open("otherfile", O_CREATE | O_RDWR);
++  if(fd < 0)
++    fail("cannot create otherfile");
++  if(write(fd, "abcdef", 6) != 6)
++    fail("cannot write otherfile");
++  close(fd);
++  fd = open("otherfile", O_TRUNC | O_WRONLY);
++  if(fd < 0)
++    fail("O_TRUNC on unprotected file failed");
++  if(write(fd, "xy", 2) != 2)
++    fail("write after truncate failed");
++  close(fd);
++  if(unlink("otherfile") < 0)
++    fail("unlink of unprotected file failed");
++
++  printf(1, "ptest: protect enforced write=%d O_TRUNC=rejected unlink=rejected\n", wrc);
++  printf(1, "ptest: PASS\n");
++  exit();
++}
+diff --git a/xv6/syscall.c b/xv6/syscall.c
+index ee85261..8378300 100644
+--- a/xv6/syscall.c
++++ b/xv6/syscall.c
+@@ -103,6 +103,9 @@ extern int sys_unlink(void);
+ extern int sys_wait(void);
+ extern int sys_write(void);
+ extern int sys_uptime(void);
++extern int sys_fcrc(void);
++extern int sys_protect(void);
++extern int sys_diskreads(void);
+ 
+ static int (*syscalls[])(void) = {
+ [SYS_fork]    sys_fork,
+@@ -126,6 +129,9 @@ static int (*syscalls[])(void) = {
+ [SYS_link]    sys_link,
+ [SYS_mkdir]   sys_mkdir,
+ [SYS_close]   sys_close,
++[SYS_fcrc]    sys_fcrc,
++[SYS_protect] sys_protect,
++[SYS_diskreads] sys_diskreads,
+ };
+ 
+ void
+diff --git a/xv6/syscall.h b/xv6/syscall.h
+index bc5f356..1bd72fe 100644
+--- a/xv6/syscall.h
++++ b/xv6/syscall.h
+@@ -20,3 +20,6 @@
+ #define SYS_link   19
+ #define SYS_mkdir  20
+ #define SYS_close  21
++#define SYS_fcrc   22
++#define SYS_protect 23
++#define SYS_diskreads 24
+diff --git a/xv6/sysfile.c b/xv6/sysfile.c
+index bfe61b7..c8ee2a9 100644
+--- a/xv6/sysfile.c
++++ b/xv6/sysfile.c
+@@ -87,6 +87,8 @@ sys_write(void)
+ 
+   if(argfd(0, 0, &f) < 0 || argint(2, &n) < 0 || argptr(1, &p, n) < 0)
+     return -1;
++  if(f->type == FD_INODE && is_protected_inum(f->ip->inum))
++    return -1;
+   return filewrite(f, p, n);
+ }
+ 
+@@ -208,6 +210,11 @@ sys_unlink(void)
+     goto bad;
+   ilock(ip);
+ 
++  if(is_protected_inum(ip->inum)){
++    iunlockput(ip);
++    goto bad;
++  }
++
+   if(ip->nlink < 1)
+     panic("unlink: nlink < 1");
+   if(ip->type == T_DIR && !isdirempty(ip)){
+@@ -314,6 +321,16 @@ sys_open(void)
+     }
+   }
+ 
++  if((omode & O_TRUNC) != 0){
++    if(is_protected_inum(ip->inum)){
++      iunlockput(ip);
++      end_op();
++      return -1;
++    }
++    if(ip->type == T_FILE)
++      itrunc(ip);
++  }
++
+   if((f = filealloc()) == 0 || (fd = fdalloc(f)) < 0){
+     if(f)
+       fileclose(f);
+diff --git a/xv6/user.h b/xv6/user.h
+index 4f99c52..10c3840 100644
+--- a/xv6/user.h
++++ b/xv6/user.h
+@@ -23,6 +23,9 @@ int getpid(void);
+ char* sbrk(int);
+ int sleep(int);
+ int uptime(void);
++int fcrc(char*, uint*);
++int protect(char*);
++int diskreads(void);
+ 
+ // ulib.c
+ int stat(const char*, struct stat*);
+diff --git a/xv6/usys.S b/xv6/usys.S
+index 8bfd8a1..f5c4880 100644
+--- a/xv6/usys.S
++++ b/xv6/usys.S
+@@ -29,3 +29,6 @@ SYSCALL(getpid)
+ SYSCALL(sbrk)
+ SYSCALL(sleep)
+ SYSCALL(uptime)
++SYSCALL(fcrc)
++SYSCALL(protect)
++SYSCALL(diskreads)
+diff --git a/xv6/vcheck.c b/xv6/vcheck.c
+new file mode 100644
+index 0000000..9058a0f
+--- /dev/null
++++ b/xv6/vcheck.c
+@@ -0,0 +1,60 @@
++// VESTARA OS xv6 test: vcheck FILE
++// Computes CRC32 in userspace and compares it with the kernel fcrc() syscall.
++#include "types.h"
++#include "stat.h"
++#include "user.h"
++#include "fcntl.h"
++
++static uint
++crc_update(uint crc, uchar b)
++{
++  int k;
++  crc ^= b;
++  for(k = 0; k < 8; k++){
++    if(crc & 1)
++      crc = (crc >> 1) ^ 0xEDB88320u;
++    else
++      crc = crc >> 1;
++  }
++  return crc;
++}
++
++int
++main(int argc, char **argv)
++{
++  int fd, n, i;
++  uint crc = 0xFFFFFFFFu;
++  uint user_crc, kern_crc = 0;
++  uchar buf[512];
++
++  if(argc != 2){
++    printf(1, "usage: vcheck FILE\n");
++    exit();
++  }
++  fd = open(argv[1], O_RDONLY);
++  if(fd < 0){
++    printf(1, "vcheck: cannot open %s\n", argv[1]);
++    exit();
++  }
++  while((n = read(fd, buf, sizeof(buf))) > 0)
++    for(i = 0; i < n; i++)
++      crc = crc_update(crc, buf[i]);
++  close(fd);
++  if(n < 0){
++    printf(1, "vcheck: read error\n");
++    exit();
++  }
++  user_crc = ~crc;
++
++  if(fcrc(argv[1], &kern_crc) < 0){
++    printf(1, "vcheck: fcrc syscall failed\n");
++    exit();
++  }
++  printf(1, "vcheck: %s user=%x kernel=%x\n", argv[1], user_crc, kern_crc);
++  if(user_crc != kern_crc){
++    printf(1, "vcheck: FAIL\n");
++    exit();
++  }
++  printf(1, "vcheck: PASS\n");
++  exit();
++}
