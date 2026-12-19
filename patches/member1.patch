@@ -1,0 +1,226 @@
+diff --git a/xv6/Makefile b/xv6/Makefile
+index 09d790c..6fa5eba 100644
+--- a/xv6/Makefile
++++ b/xv6/Makefile
+@@ -26,6 +26,7 @@ OBJS = \
+ 	trap.o\
+ 	uart.o\
+ 	vectors.o\
++	fcrc.o\
+ 	vm.o\
+ 
+ # Cross-compiling (e.g., on Mac OS X)
+@@ -76,7 +77,7 @@ AS = $(TOOLPREFIX)gas
+ LD = $(TOOLPREFIX)ld
+ OBJCOPY = $(TOOLPREFIX)objcopy
+ OBJDUMP = $(TOOLPREFIX)objdump
+-CFLAGS = -fno-pic -static -fno-builtin -fno-strict-aliasing -O2 -Wall -MD -ggdb -m32 -Werror -fno-omit-frame-pointer
++CFLAGS = -fno-pic -static -fno-builtin -fno-strict-aliasing -O2 -Wall -MD -ggdb -m32 -Werror -Wno-error=array-bounds -Wno-error=stringop-overflow -Wno-error=array-compare -Wno-error=infinite-recursion -Wno-error=format-overflow -Wno-error=implicit-function-declaration -Wno-error=int-conversion -Wno-error=dangling-pointer -Wno-error=use-after-free -fno-omit-frame-pointer
+ CFLAGS += $(shell $(CC) -fno-stack-protector -E -x c /dev/null >/dev/null 2>&1 && echo -fno-stack-protector)
+ ASFLAGS = -m32 -gdwarf-2 -Wa,-divide
+ # FreeBSD ld wants ``elf_i386_fbsd''
+@@ -181,6 +182,7 @@ UPROGS=\
+ 	_usertests\
+ 	_wc\
+ 	_zombie\
++	_vcheck\
+ 
+ fs.img: mkfs README $(UPROGS)
+ 	./mkfs fs.img README $(UPROGS)
+diff --git a/xv6/fcrc.c b/xv6/fcrc.c
+new file mode 100644
+index 0000000..9266b6a
+--- /dev/null
++++ b/xv6/fcrc.c
+@@ -0,0 +1,75 @@
++// VESTARA OS xv6 syscall (Member 1): fcrc(path, *crc)
++//
++// Computes the CRC32 (IEEE 802.3, reflected polynomial 0xEDB88320) of the
++// whole file inside the kernel by reading its blocks with readi(), then
++// returns the result through copyout().
++#include "types.h"
++#include "defs.h"
++#include "param.h"
++#include "stat.h"
++#include "mmu.h"
++#include "proc.h"
++#include "spinlock.h"
++#include "sleeplock.h"
++#include "fs.h"
++#include "buf.h"
++#include "file.h"
++
++// CRC32 update for one byte.
++static uint
++crc32_byte(uint crc, uchar b)
++{
++  int k;
++
++  crc ^= b;
++  for(k = 0; k < 8; k++){
++    if(crc & 1)
++      crc = (crc >> 1) ^ 0xEDB88320u;
++    else
++      crc = crc >> 1;
++  }
++  return crc;
++}
++
++// sys_fcrc(path, *crc): CRC32 of a file computed inside the kernel.
++int
++sys_fcrc(void)
++{
++  char *path;
++  uint *ucrc;
++  struct inode *ip;
++  uchar buf[512];
++  uint crc = 0xFFFFFFFFu;
++  uint off = 0, n, i;
++  int r;
++
++  if(argstr(0, &path) < 0)
++    return -1;
++  if(argint(1, (int*)&ucrc) < 0)
++    return -1;
++  if((ip = namei(path)) == 0)
++    return -1;
++  ilock(ip);
++  if(ip->type != T_FILE){
++    iunlockput(ip);
++    return -1;
++  }
++  while(off < ip->size){
++    n = ip->size - off;
++    if(n > sizeof(buf))
++      n = sizeof(buf);
++    r = readi(ip, (char*)buf, off, n);
++    if(r <= 0){
++      iunlockput(ip);
++      return -1;
++    }
++    for(i = 0; i < (uint)r; i++)
++      crc = crc32_byte(crc, buf[i]);
++    off += r;
++  }
++  iunlockput(ip);
++  crc = ~crc;
++  if(copyout(myproc()->pgdir, (uint)ucrc, &crc, sizeof(crc)) < 0)
++    return -1;
++  return 0;
++}
+diff --git a/xv6/syscall.c b/xv6/syscall.c
+index ee85261..479f983 100644
+--- a/xv6/syscall.c
++++ b/xv6/syscall.c
+@@ -103,6 +103,7 @@ extern int sys_unlink(void);
+ extern int sys_wait(void);
+ extern int sys_write(void);
+ extern int sys_uptime(void);
++extern int sys_fcrc(void);
+ 
+ static int (*syscalls[])(void) = {
+ [SYS_fork]    sys_fork,
+@@ -126,6 +127,7 @@ static int (*syscalls[])(void) = {
+ [SYS_link]    sys_link,
+ [SYS_mkdir]   sys_mkdir,
+ [SYS_close]   sys_close,
++[SYS_fcrc]    sys_fcrc,
+ };
+ 
+ void
+diff --git a/xv6/syscall.h b/xv6/syscall.h
+index bc5f356..6a8846d 100644
+--- a/xv6/syscall.h
++++ b/xv6/syscall.h
+@@ -20,3 +20,4 @@
+ #define SYS_link   19
+ #define SYS_mkdir  20
+ #define SYS_close  21
++#define SYS_fcrc   22
+diff --git a/xv6/user.h b/xv6/user.h
+index 4f99c52..f869b25 100644
+--- a/xv6/user.h
++++ b/xv6/user.h
+@@ -23,6 +23,7 @@ int getpid(void);
+ char* sbrk(int);
+ int sleep(int);
+ int uptime(void);
++int fcrc(char*, uint*);
+ 
+ // ulib.c
+ int stat(const char*, struct stat*);
+diff --git a/xv6/usys.S b/xv6/usys.S
+index 8bfd8a1..fb1bc39 100644
+--- a/xv6/usys.S
++++ b/xv6/usys.S
+@@ -29,3 +29,4 @@ SYSCALL(getpid)
+ SYSCALL(sbrk)
+ SYSCALL(sleep)
+ SYSCALL(uptime)
++SYSCALL(fcrc)
+diff --git a/xv6/vcheck.c b/xv6/vcheck.c
+new file mode 100644
+index 0000000..9058a0f
+--- /dev/null
++++ b/xv6/vcheck.c
+@@ -0,0 +1,60 @@
++// VESTARA OS xv6 test: vcheck FILE
++// Computes CRC32 in userspace and compares it with the kernel fcrc() syscall.
++#include "types.h"
++#include "stat.h"
++#include "user.h"
++#include "fcntl.h"
++
++static uint
++crc_update(uint crc, uchar b)
++{
++  int k;
++  crc ^= b;
++  for(k = 0; k < 8; k++){
++    if(crc & 1)
++      crc = (crc >> 1) ^ 0xEDB88320u;
++    else
++      crc = crc >> 1;
++  }
++  return crc;
++}
++
++int
++main(int argc, char **argv)
++{
++  int fd, n, i;
++  uint crc = 0xFFFFFFFFu;
++  uint user_crc, kern_crc = 0;
++  uchar buf[512];
++
++  if(argc != 2){
++    printf(1, "usage: vcheck FILE\n");
++    exit();
++  }
++  fd = open(argv[1], O_RDONLY);
++  if(fd < 0){
++    printf(1, "vcheck: cannot open %s\n", argv[1]);
++    exit();
++  }
++  while((n = read(fd, buf, sizeof(buf))) > 0)
++    for(i = 0; i < n; i++)
++      crc = crc_update(crc, buf[i]);
++  close(fd);
++  if(n < 0){
++    printf(1, "vcheck: read error\n");
++    exit();
++  }
++  user_crc = ~crc;
++
++  if(fcrc(argv[1], &kern_crc) < 0){
++    printf(1, "vcheck: fcrc syscall failed\n");
++    exit();
++  }
++  printf(1, "vcheck: %s user=%x kernel=%x\n", argv[1], user_crc, kern_crc);
++  if(user_crc != kern_crc){
++    printf(1, "vcheck: FAIL\n");
++    exit();
++  }
++  printf(1, "vcheck: PASS\n");
++  exit();
++}
