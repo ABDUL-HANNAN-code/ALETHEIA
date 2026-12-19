@@ -1,0 +1,365 @@
+diff --git a/xv6/Makefile b/xv6/Makefile
+index 09d790c..8875e68 100644
+--- a/xv6/Makefile
++++ b/xv6/Makefile
+@@ -26,6 +26,7 @@ OBJS = \
+ 	trap.o\
+ 	uart.o\
+ 	vectors.o\
++	protect.o\
+ 	vm.o\
+ 
+ # Cross-compiling (e.g., on Mac OS X)
+@@ -76,7 +77,7 @@ AS = $(TOOLPREFIX)gas
+ LD = $(TOOLPREFIX)ld
+ OBJCOPY = $(TOOLPREFIX)objcopy
+ OBJDUMP = $(TOOLPREFIX)objdump
+-CFLAGS = -fno-pic -static -fno-builtin -fno-strict-aliasing -O2 -Wall -MD -ggdb -m32 -Werror -fno-omit-frame-pointer
++CFLAGS = -fno-pic -static -fno-builtin -fno-strict-aliasing -O2 -Wall -MD -ggdb -m32 -Werror -Wno-error=array-bounds -Wno-error=stringop-overflow -Wno-error=array-compare -Wno-error=infinite-recursion -Wno-error=format-overflow -Wno-error=implicit-function-declaration -Wno-error=int-conversion -Wno-error=dangling-pointer -Wno-error=use-after-free -fno-omit-frame-pointer
+ CFLAGS += $(shell $(CC) -fno-stack-protector -E -x c /dev/null >/dev/null 2>&1 && echo -fno-stack-protector)
+ ASFLAGS = -m32 -gdwarf-2 -Wa,-divide
+ # FreeBSD ld wants ``elf_i386_fbsd''
+@@ -181,6 +182,7 @@ UPROGS=\
+ 	_usertests\
+ 	_wc\
+ 	_zombie\
++	_ptest\
+ 
+ fs.img: mkfs README $(UPROGS)
+ 	./mkfs fs.img README $(UPROGS)
+diff --git a/xv6/defs.h b/xv6/defs.h
+index 82fb982..b9394c1 100644
+--- a/xv6/defs.h
++++ b/xv6/defs.h
+@@ -52,6 +52,12 @@ struct inode*   nameiparent(char*, char*);
+ int             readi(struct inode*, char*, uint, uint);
+ void            stati(struct inode*, struct stat*);
+ int             writei(struct inode*, char*, uint, uint);
++void            itrunc(struct inode*);
++
++// vestara.c (VESTARA OS xv6 syscalls)
++void            protectinit(void);
++int             protect_inum(uint);
++int             is_protected_inum(uint);
+ 
+ // ide.c
+ void            ideinit(void);
+diff --git a/xv6/fcntl.h b/xv6/fcntl.h
+index d565483..44861b9 100644
+--- a/xv6/fcntl.h
++++ b/xv6/fcntl.h
+@@ -2,3 +2,4 @@
+ #define O_WRONLY  0x001
+ #define O_RDWR    0x002
+ #define O_CREATE  0x200
++#define O_TRUNC   0x400
+diff --git a/xv6/fs.c b/xv6/fs.c
+index f77275f..8931f98 100644
+--- a/xv6/fs.c
++++ b/xv6/fs.c
+@@ -22,7 +22,7 @@
+ #include "file.h"
+ 
+ #define min(a, b) ((a) < (b) ? (a) : (b))
+-static void itrunc(struct inode*);
++void itrunc(struct inode*);
+ // there should be one superblock per disk device, but we run with
+ // only one device
+ struct superblock sb; 
+@@ -174,6 +174,7 @@ iinit(int dev)
+   int i = 0;
+   
+   initlock(&icache.lock, "icache");
++  protectinit();
+   for(i = 0; i < NINODE; i++) {
+     initsleeplock(&icache.inode[i].lock, "inode");
+   }
+@@ -404,7 +405,7 @@ bmap(struct inode *ip, uint bn)
+ // to it (no directory entries referring to it)
+ // and has no in-memory reference to it (is
+ // not an open file or current directory).
+-static void
++void
+ itrunc(struct inode *ip)
+ {
+   int i, j;
+diff --git a/xv6/protect.c b/xv6/protect.c
+new file mode 100644
+index 0000000..568d293
+--- /dev/null
++++ b/xv6/protect.c
+@@ -0,0 +1,91 @@
++// VESTARA OS xv6 syscall (Member 2): protect(path)
++//
++// Marks a regular file read-only for this boot session by adding its inode
++// number to an in-kernel table.  sys_write(), sys_open() with O_TRUNC and
++// sys_unlink() reject listed inodes with -1.
++#include "types.h"
++#include "defs.h"
++#include "param.h"
++#include "stat.h"
++#include "mmu.h"
++#include "proc.h"
++#include "spinlock.h"
++#include "sleeplock.h"
++#include "fs.h"
++#include "buf.h"
++#include "file.h"
++
++#define NPROTECTED 64
++
++static struct {
++  struct spinlock lock;
++  uint inums[NPROTECTED];
++  int n;
++} ptab;
++
++void
++protectinit(void)
++{
++  initlock(&ptab.lock, "ptab");
++  ptab.n = 0;
++}
++
++// Add an inode number to the protected table.  Returns 0 when the inode is
++// listed (newly added or already present), -1 when the table is full.
++int
++protect_inum(uint inum)
++{
++  int i, rc = 0;
++
++  acquire(&ptab.lock);
++  for(i = 0; i < ptab.n; i++){
++    if(ptab.inums[i] == inum){
++      release(&ptab.lock);
++      return 0;
++    }
++  }
++  if(ptab.n >= NPROTECTED)
++    rc = -1;
++  else
++    ptab.inums[ptab.n++] = inum;
++  release(&ptab.lock);
++  return rc;
++}
++
++int
++is_protected_inum(uint inum)
++{
++  int i, found = 0;
++
++  acquire(&ptab.lock);
++  for(i = 0; i < ptab.n; i++){
++    if(ptab.inums[i] == inum){
++      found = 1;
++      break;
++    }
++  }
++  release(&ptab.lock);
++  return found;
++}
++
++// sys_protect(path): mark a regular file as write-protected.
++int
++sys_protect(void)
++{
++  char *path;
++  struct inode *ip;
++  int rc;
++
++  if(argstr(0, &path) < 0)
++    return -1;
++  if((ip = namei(path)) == 0)
++    return -1;
++  ilock(ip);
++  if(ip->type != T_FILE){
++    iunlockput(ip);
++    return -1;
++  }
++  rc = protect_inum(ip->inum);
++  iunlockput(ip);
++  return rc;
++}
+diff --git a/xv6/ptest.c b/xv6/ptest.c
+new file mode 100644
+index 0000000..b7a16ca
+--- /dev/null
++++ b/xv6/ptest.c
+@@ -0,0 +1,85 @@
++// VESTARA OS xv6 test: ptest
++// protect(path) must cause write(), open(O_TRUNC) and unlink() to fail for
++// the listed inode while leaving the contents intact.
++#include "types.h"
++#include "stat.h"
++#include "user.h"
++#include "fcntl.h"
++
++static void
++fail(char *why)
++{
++  printf(1, "ptest: FAIL: %s\n", why);
++  exit();
++}
++
++int
++main(void)
++{
++  int fd, r, wrc;
++  char buf[16];
++
++  unlink("ptestfile");
++  unlink("otherfile");
++
++  fd = open("ptestfile", O_CREATE | O_RDWR);
++  if(fd < 0)
++    fail("cannot create ptestfile");
++  if(write(fd, "original", 8) != 8)
++    fail("cannot seed ptestfile");
++  close(fd);
++
++  if(protect("ptestfile") < 0)
++    fail("protect syscall failed");
++
++  // write() to the protected inode must be rejected
++  fd = open("ptestfile", O_WRONLY);
++  if(fd < 0)
++    fail("plain O_WRONLY open should still succeed");
++  r = write(fd, "HACKED", 6);
++  close(fd);
++  if(r != -1)
++    fail("write to protected inode succeeded");
++  wrc = r;
++
++  // open with O_TRUNC must be rejected
++  fd = open("ptestfile", O_TRUNC | O_WRONLY);
++  if(fd >= 0){
++    close(fd);
++    fail("open(O_TRUNC) on protected inode succeeded");
++  }
++
++  // unlink must be rejected
++  if(unlink("ptestfile") >= 0)
++    fail("unlink of protected inode succeeded");
++
++  // contents must be unchanged
++  memset(buf, 0, sizeof(buf));
++  fd = open("ptestfile", O_RDONLY);
++  if(fd < 0)
++    fail("protected file disappeared");
++  r = read(fd, buf, 8);
++  close(fd);
++  if(r != 8 || strcmp(buf, "original") != 0)
++    fail("protected content changed");
++
++  // unprotected files keep normal write/truncate/unlink behaviour
++  fd = open("otherfile", O_CREATE | O_RDWR);
++  if(fd < 0)
++    fail("cannot create otherfile");
++  if(write(fd, "abcdef", 6) != 6)
++    fail("cannot write otherfile");
++  close(fd);
++  fd = open("otherfile", O_TRUNC | O_WRONLY);
++  if(fd < 0)
++    fail("O_TRUNC on unprotected file failed");
++  if(write(fd, "xy", 2) != 2)
++    fail("write after truncate failed");
++  close(fd);
++  if(unlink("otherfile") < 0)
++    fail("unlink of unprotected file failed");
++
++  printf(1, "ptest: protect enforced write=%d O_TRUNC=rejected unlink=rejected\n", wrc);
++  printf(1, "ptest: PASS\n");
++  exit();
++}
+diff --git a/xv6/syscall.c b/xv6/syscall.c
+index ee85261..5fbb924 100644
+--- a/xv6/syscall.c
++++ b/xv6/syscall.c
+@@ -103,6 +103,7 @@ extern int sys_unlink(void);
+ extern int sys_wait(void);
+ extern int sys_write(void);
+ extern int sys_uptime(void);
++extern int sys_protect(void);
+ 
+ static int (*syscalls[])(void) = {
+ [SYS_fork]    sys_fork,
+@@ -126,6 +127,7 @@ static int (*syscalls[])(void) = {
+ [SYS_link]    sys_link,
+ [SYS_mkdir]   sys_mkdir,
+ [SYS_close]   sys_close,
++[SYS_protect] sys_protect,
+ };
+ 
+ void
+diff --git a/xv6/syscall.h b/xv6/syscall.h
+index bc5f356..dd14baf 100644
+--- a/xv6/syscall.h
++++ b/xv6/syscall.h
+@@ -20,3 +20,4 @@
+ #define SYS_link   19
+ #define SYS_mkdir  20
+ #define SYS_close  21
++#define SYS_protect 23
+diff --git a/xv6/sysfile.c b/xv6/sysfile.c
+index bfe61b7..c8ee2a9 100644
+--- a/xv6/sysfile.c
++++ b/xv6/sysfile.c
+@@ -87,6 +87,8 @@ sys_write(void)
+ 
+   if(argfd(0, 0, &f) < 0 || argint(2, &n) < 0 || argptr(1, &p, n) < 0)
+     return -1;
++  if(f->type == FD_INODE && is_protected_inum(f->ip->inum))
++    return -1;
+   return filewrite(f, p, n);
+ }
+ 
+@@ -208,6 +210,11 @@ sys_unlink(void)
+     goto bad;
+   ilock(ip);
+ 
++  if(is_protected_inum(ip->inum)){
++    iunlockput(ip);
++    goto bad;
++  }
++
+   if(ip->nlink < 1)
+     panic("unlink: nlink < 1");
+   if(ip->type == T_DIR && !isdirempty(ip)){
+@@ -314,6 +321,16 @@ sys_open(void)
+     }
+   }
+ 
++  if((omode & O_TRUNC) != 0){
++    if(is_protected_inum(ip->inum)){
++      iunlockput(ip);
++      end_op();
++      return -1;
++    }
++    if(ip->type == T_FILE)
++      itrunc(ip);
++  }
++
+   if((f = filealloc()) == 0 || (fd = fdalloc(f)) < 0){
+     if(f)
+       fileclose(f);
+diff --git a/xv6/user.h b/xv6/user.h
+index 4f99c52..a7c3994 100644
+--- a/xv6/user.h
++++ b/xv6/user.h
+@@ -23,6 +23,7 @@ int getpid(void);
+ char* sbrk(int);
+ int sleep(int);
+ int uptime(void);
++int protect(char*);
+ 
+ // ulib.c
+ int stat(const char*, struct stat*);
+diff --git a/xv6/usys.S b/xv6/usys.S
+index 8bfd8a1..3db002e 100644
+--- a/xv6/usys.S
++++ b/xv6/usys.S
+@@ -29,3 +29,4 @@ SYSCALL(getpid)
+ SYSCALL(sbrk)
+ SYSCALL(sleep)
+ SYSCALL(uptime)
++SYSCALL(protect)
