@@ -1,26 +1,27 @@
-# Build output
+# VESTARA OS build outputs and runtime artefacts
 build/
-out/
 *.o
-*.deb
-*.iso
-handoffs/*.zip
+*.d
+*.img
+*.sym
+*.asm
+fs.img
+xv6.img
+*.pro.user
+moc_*
+ui_*
 
-# Runtime state
+# Qt generated files
+app/Makefile
+app/.qmake.stash
+
+# Local case data, partial acquisitions and Python cache
 cases/
-runtime/
-*.raw
-*.raw.partial
-*.log
-progress.json
-
-# Python
+*.partial
 __pycache__/
 *.pyc
-.venv/
+xv6/_*
 
-# Editor / OS
-.vscode/
-.idea/
-Thumbs.db
-.DS_Store
+# Experiment helper binaries
+extra-feature/experiment/attempt_write
+extra-feature/experiment/attempt_discard
