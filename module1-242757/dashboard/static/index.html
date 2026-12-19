@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VESTARA OS — Forensic Workstation</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="mark" aria-hidden="true">V</div>
+      <div>
+        <strong>VESTARA</strong>
+        <small>Forensic Workstation</small>
+      </div>
+    </div>
+
+    <div class="side-block">
+      <label class="side-label" for="case-select">Active case</label>
+      <select id="case-select" aria-label="Select case"></select>
+      <button id="refresh" class="btn ghost full" type="button">Refresh data</button>
+    </div>
+
+    <nav class="side-nav" aria-label="Sections">
+      <a href="#overview">Overview</a>
+      <a href="#acquire-panel">Acquisition</a>
+      <a href="#evidence-panel">Evidence &amp; verification</a>
+      <a href="#custody-panel">Custody</a>
+      <a href="#timeline-panel">Timeline</a>
+      <a href="#tools-panel">Reports &amp; protection</a>
+    </nav>
+
+    <div class="side-foot">
+      <span>local-only</span>
+      <span>127.0.0.1</span>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <h1 id="case-title">No case open</h1>
+        <p id="case-meta" class="muted">Initialize a case with <code>vestara init</code>.</p>
+      </div>
+      <div class="topbar-right">
+        <span id="chain-badge" class="pill neutral">chain —</span>
+        <span id="last-checkpoint" class="muted small">no checkpoint</span>
+      </div>
+    </header>
+
+    <section id="overview" class="stats">
+      <article class="stat"><span class="stat-k">Evidence</span><span class="stat-v" id="stat-evidence">0</span></article>
+      <article class="stat"><span class="stat-k">Verified</span><span class="stat-v ok" id="stat-verified">0</span></article>
+      <article class="stat"><span class="stat-k">Mismatched</span><span class="stat-v bad" id="stat-mismatch">0</span></article>
+      <article class="stat"><span class="stat-k">Custody entries</span><span class="stat-v" id="stat-custody">0</span></article>
+    </section>
+
+    <section id="acquire-panel" class="panel">
+      <div class="panel-head">
+        <h2>Acquisition</h2>
+        <span class="hint">forks <code>acq_worker</code> · pipe P1 progress</span>
+      </div>
+      <form id="acq-form" class="form">
+        <div class="field span2">
+          <label for="acq-source">Source (block device or image file)</label>
+          <input id="acq-source" placeholder="/dev/sdb or /evidence/source.raw" required>
+        </div>
+        <div class="field">
+          <label for="acq-id">Evidence ID</label>
+          <input id="acq-id" placeholder="EV-001" pattern="[A-Za-z0-9._-]+" required>
+        </div>
+        <div class="field">
+          <label for="acq-label">Label</label>
+          <input id="acq-label" placeholder="Suspect laptop disk">
+        </div>
+        <div class="field">
+          <label for="acq-algo">Algorithm</label>
+          <select id="acq-algo">
+            <option value="B">B — ring buffer (2 threads)</option>
+            <option value="A">A — single thread</option>
+          </select>
+        </div>
+        <div class="field checkbox">
+          <label><input type="checkbox" id="acq-allow"> Allow unprotected block source (test only)</label>
+        </div>
+        <div class="field submit">
+          <button class="btn primary" type="submit">Start acquisition</button>
+        </div>
+      </form>
+      <div class="progress-wrap">
+        <div class="progress"><div id="progress-bar"></div></div>
+        <div class="progress-meta"><span id="progress-text">idle</span><span id="progress-bytes"></span></div>
+      </div>
+      <pre id="acq-log" class="log" hidden></pre>
+    </section>
+
+    <section id="evidence-panel" class="panel">
+      <div class="panel-head">
+        <h2>Evidence &amp; verification</h2>
+        <span class="hint">SHA-256 recorded at acquisition · verifier compares acquired and recomputed digests</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>ID</th><th>Size</th><th>Status</th><th>SHA-256 (acquired / verified)</th><th>BLAKE2b-256</th><th>Source identity / protection</th><th></th></tr></thead>
+          <tbody id="evidence-body"><tr><td colspan="7" class="empty">No evidence yet.</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="custody-panel" class="panel">
+      <div class="panel-head">
+        <h2>Chain of custody</h2>
+        <div class="panel-actions">
+          <button id="check-chain" class="btn ghost small" type="button">Re-check chain</button>
+          <button id="start-daemon" class="btn ghost small" type="button">Start custody daemon</button>
+        </div>
+      </div>
+      <p id="chain-line" class="chain-line muted">No custody data.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>#</th><th>Time</th><th>Actor</th><th>Event</th><th>Subject</th><th>Detail</th><th>Hash</th></tr></thead>
+          <tbody id="custody-body"><tr><td colspan="7" class="empty">No events.</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="timeline-panel" class="panel">
+      <div class="panel-head"><h2>Event timeline</h2></div>
+      <ol id="timeline" class="timeline"><li class="empty">No events.</li></ol>
+    </section>
+
+    <section id="tools-panel" class="split">
+      <article class="panel">
+        <div class="panel-head"><h2>Evidence protection</h2></div>
+        <p class="muted small">Kernel block-layer flag via <code>/sys/block/&lt;disk&gt;/vestara_protected</code>. Acquisition from a block device refuses to start unless it reports <code>protected</code>.</p>
+        <div class="inline-form">
+          <input id="protect-device" placeholder="/dev/sdb" aria-label="Device">
+          <button class="btn ghost" type="button" data-protect="status">Status</button>
+          <button class="btn warn" type="button" data-protect="on">Protect</button>
+          <button class="btn ghost" type="button" data-protect="off">Unprotect</button>
+        </div>
+        <pre id="protect-log" class="log" hidden></pre>
+      </article>
+
+      <article class="panel">
+        <div class="panel-head"><h2>Reports</h2></div>
+        <p class="muted small">Reports are generated from the case database: overview, match/mismatch, event timeline, checkpoints and protection state.</p>
+        <div class="inline-form">
+          <button class="btn primary" type="button" data-report="html">Download HTML</button>
+          <button class="btn ghost" type="button" data-report="json">Download JSON</button>
+          <button class="btn ghost" type="button" id="preview-report">Preview JSON</button>
+        </div>
+        <pre id="report-preview" class="log" hidden></pre>
+      </article>
+    </section>
+  </main>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>
