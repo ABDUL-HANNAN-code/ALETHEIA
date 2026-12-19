@@ -1,0 +1,14 @@
+VESTARA OS experiment environment
+generated_utc: 2026-12-19T14:11:45Z
+system: Linux 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026
+machine: x86_64
+hostname: WIN-5ELIKAA2UMF
+cpu: AMD Ryzen 5 7430U with Radeon Graphics
+memory_total: 3701524 kB
+python: 3.12.3
+gcc: gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+data_directory: /dev/shm (temporary files for sources, images and journals)
+page_cache: warm (source read once before timing; warm-up run discarded)
+storage: tmpfs preferred when it has >= 600 MiB free, otherwise /tmp; this
+         isolates CPU/copy/hash timing from WSL2 virtual-disk fsync stalls
+timing: wall clock via Python time.perf_counter around the process run
