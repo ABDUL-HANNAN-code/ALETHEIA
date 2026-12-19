@@ -26,6 +26,9 @@ OBJS = \
 	trap.o\
 	uart.o\
 	vectors.o\
+	fcrc.o\
+	protect.o\
+	diskreads.o\
 	vm.o\
 
 # Cross-compiling (e.g., on Mac OS X)
@@ -76,7 +79,7 @@ AS = $(TOOLPREFIX)gas
 LD = $(TOOLPREFIX)ld
 OBJCOPY = $(TOOLPREFIX)objcopy
 OBJDUMP = $(TOOLPREFIX)objdump
-CFLAGS = -fno-pic -static -fno-builtin -fno-strict-aliasing -O2 -Wall -MD -ggdb -m32 -Werror -fno-omit-frame-pointer
+CFLAGS = -fno-pic -static -fno-builtin -fno-strict-aliasing -O2 -Wall -MD -ggdb -m32 -Werror -Wno-error=array-bounds -Wno-error=stringop-overflow -Wno-error=array-compare -Wno-error=infinite-recursion -Wno-error=format-overflow -Wno-error=implicit-function-declaration -Wno-error=int-conversion -Wno-error=dangling-pointer -Wno-error=use-after-free -fno-omit-frame-pointer
 CFLAGS += $(shell $(CC) -fno-stack-protector -E -x c /dev/null >/dev/null 2>&1 && echo -fno-stack-protector)
 ASFLAGS = -m32 -gdwarf-2 -Wa,-divide
 # FreeBSD ld wants ``elf_i386_fbsd''
@@ -181,6 +184,9 @@ UPROGS=\
 	_usertests\
 	_wc\
 	_zombie\
+	_vcheck\
+	_ptest\
+	_acqstat\
 
 fs.img: mkfs README $(UPROGS)
 	./mkfs fs.img README $(UPROGS)

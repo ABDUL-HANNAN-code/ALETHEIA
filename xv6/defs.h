@@ -52,6 +52,13 @@ struct inode*   nameiparent(char*, char*);
 int             readi(struct inode*, char*, uint, uint);
 void            stati(struct inode*, struct stat*);
 int             writei(struct inode*, char*, uint, uint);
+void            itrunc(struct inode*);
+
+// vestara.c (VESTARA OS xv6 syscalls)
+void            protectinit(void);
+int             protect_inum(uint);
+int             is_protected_inum(uint);
+uint            diskreads_total(void);
 
 // ide.c
 void            ideinit(void);

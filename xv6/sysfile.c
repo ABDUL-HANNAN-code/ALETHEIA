@@ -87,6 +87,8 @@ sys_write(void)
 
   if(argfd(0, 0, &f) < 0 || argint(2, &n) < 0 || argptr(1, &p, n) < 0)
     return -1;
+  if(f->type == FD_INODE && is_protected_inum(f->ip->inum))
+    return -1;
   return filewrite(f, p, n);
 }
 
@@ -208,6 +210,11 @@ sys_unlink(void)
     goto bad;
   ilock(ip);
 
+  if(is_protected_inum(ip->inum)){
+    iunlockput(ip);
+    goto bad;
+  }
+
   if(ip->nlink < 1)
     panic("unlink: nlink < 1");
   if(ip->type == T_DIR && !isdirempty(ip)){
@@ -312,6 +319,16 @@ sys_open(void)
       end_op();
       return -1;
     }
+  }
+
+  if((omode & O_TRUNC) != 0){
+    if(is_protected_inum(ip->inum)){
+      iunlockput(ip);
+      end_op();
+      return -1;
+    }
+    if(ip->type == T_FILE)
+      itrunc(ip);
   }
 
   if((f = filealloc()) == 0 || (fd = fdalloc(f)) < 0){

@@ -26,6 +26,8 @@
 #include "fs.h"
 #include "buf.h"
 
+static uint diskreader_count;
+
 struct {
   struct spinlock lock;
   struct buf buf[NBUF];
@@ -100,6 +102,9 @@ bread(uint dev, uint blockno)
 
   b = bget(dev, blockno);
   if((b->flags & B_VALID) == 0) {
+    acquire(&bcache.lock);
+    diskreader_count++;
+    release(&bcache.lock);
     iderw(b);
   }
   return b;
@@ -142,3 +147,14 @@ brelse(struct buf *b)
 //PAGEBREAK!
 // Blank page.
 
+// VESTARA OS: total number of buffer-cache miss reads (bread -> iderw).
+uint
+diskreads_total(void)
+{
+  uint n;
+
+  acquire(&bcache.lock);
+  n = diskreader_count;
+  release(&bcache.lock);
+  return n;
+}
